@@ -30,7 +30,7 @@ public static class ImGuiCompat
     public static readonly ImTextureID ImTextureID_Invalid = new ImTextureID(0);
 }
 
-public struct ImVec2
+public struct ImVec2 : IEquatable<ImVec2>
 {
     public float X, Y;
     public float x { get => X; set => X = value; }
@@ -42,6 +42,12 @@ public struct ImVec2
     public static ImVec2 operator *(ImVec2 a, ImVec2 b) => new(a.X * b.X, a.Y * b.Y);
     public static bool operator ==(ImVec2 a, ImVec2 b) => a.X == b.X && a.Y == b.Y;
     public static bool operator !=(ImVec2 a, ImVec2 b) => !(a == b);
+    public bool Equals(ImVec2 other) => this == other;
+    public override bool Equals(object? obj) => obj is ImVec2 other && this == other;
+    // Normalising -0.0 keeps GetHashCode consistent with operator==, which considers
+    // 0.0 and -0.0 equal (float comparison semantics).
+    public override int GetHashCode() => HashCode.Combine(NormalisedZero(X), NormalisedZero(Y));
+    private static float NormalisedZero(float f) => f == 0.0f ? 0.0f : f;
     public static implicit operator W.ImVec2(ImVec2 v) => new W.ImVec2 { x = v.X, y = v.Y };
     public static implicit operator ImVec2(System.Numerics.Vector2 v) => new ImVec2(v.X, v.Y);
     public static implicit operator System.Numerics.Vector2(ImVec2 v) => new System.Numerics.Vector2(v.X, v.Y);

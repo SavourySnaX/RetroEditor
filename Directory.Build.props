@@ -2,6 +2,7 @@
   <PropertyGroup>
     <LangVersion>14.0</LangVersion>
     <TargetFramework>net10.0</TargetFramework>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors> <!-- Applies to every project in the repo -->
     <RetroEditorBuilding>Yes</RetroEditorBuilding> <!-- Makes plugins build after retroeditor --> 
   </PropertyGroup>
 </Project>

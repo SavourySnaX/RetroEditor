@@ -3,9 +3,7 @@
   <PropertyGroup>
     <ProduceReferenceAssembly>true</ProduceReferenceAssembly>
     <TargetRefPath>$(MSBuildThisFileDirectory)../ReferenceAssemblies/SystemPlugins.dll</TargetRefPath>
-    <warningsAsErrors>true</warningsAsErrors>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <warningsAsErrors>true</warningsAsErrors>
   </PropertyGroup>
 
   <Target Name="Bob" AfterTargets="Build">
