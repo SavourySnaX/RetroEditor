@@ -1,14 +1,11 @@
 /*******************************************************************************************
 *
-*   raylib-extras [ImGui] example - Simple Integration
+*   rlImGui integration for RetroEditor, built on the SavourySnaX.ImGuiNet wrapper
+*   (NewImGuiWrapper) which targets the Dear ImGui 1.92/1.93 backend API.
 *
-*	This is a simple ImGui Integration
-*	It is done using C++ but with C style code
-*	It can be done in C as well if you use the C ImGui wrapper
-*	https://github.com/cimgui/cimgui
-*   https://github.com/raylib-extras/rlImGui-cs (slightly modified to fix font rendering when maximised)
-*
-*   Copyright (c) 2021 Jeffery Myers
+*   Struct layouts come from the wrapper package (ABI-correct by construction);
+*   the handful of cimgui entry points not exposed by the public facade are bound
+*   locally in CimguiExports below.
 *
 ********************************************************************************************/
 
@@ -16,14 +13,70 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 
 using Raylib_cs.BleedingEdge;
-using MyMGui;
+using NewImGuiWrapper;
 using System.Runtime.CompilerServices;
 
 namespace rlImGui_cs
 {
-    internal static class rlImGui
+    /// <summary>
+    /// Minimal cimgui entry points that the public NewImGuiWrapper.ImGui facade does not expose.
+    /// Signatures are the stable cimgui export signatures.
+    /// </summary>
+    internal static unsafe class CimguiExports
     {
-        internal static ImGuiContextPtr ImGuiContext = default!;
+        [DllImport("cimgui", EntryPoint = "ImFontAtlas_AddFontDefaultBitmap")]
+        internal static extern nint ImFontAtlas_AddFontDefaultBitmap(nint self, nint font_cfg);
+
+        [DllImport("cimgui", EntryPoint = "ImFontAtlas_AddFontDefaultVector")]
+        internal static extern nint ImFontAtlas_AddFontDefaultVector(nint self, nint font_cfg);
+
+        [DllImport("cimgui", EntryPoint = "ImGuiIO_AddMousePosEvent")]
+        internal static extern void ImGuiIO_AddMousePosEvent(nint io, float x, float y);
+
+        [DllImport("cimgui", EntryPoint = "ImGuiIO_AddMouseButtonEvent")]
+        internal static extern void ImGuiIO_AddMouseButtonEvent(nint io, int button, byte down);
+
+        [DllImport("cimgui", EntryPoint = "ImGuiIO_AddMouseWheelEvent")]
+        internal static extern void ImGuiIO_AddMouseWheelEvent(nint io, float wheelX, float wheelY);
+
+        [DllImport("cimgui", EntryPoint = "ImGuiIO_AddFocusEvent")]
+        internal static extern void ImGuiIO_AddFocusEvent(nint io, byte focused);
+
+        [DllImport("cimgui", EntryPoint = "ImGuiIO_AddKeyEvent")]
+        internal static extern void ImGuiIO_AddKeyEvent(nint io, ImGuiKey key, byte down);
+
+        [DllImport("cimgui", EntryPoint = "ImGuiIO_AddKeyAnalogEvent")]
+        internal static extern void ImGuiIO_AddKeyAnalogEvent(nint io, ImGuiKey key, byte down, float analogValue);
+
+        [DllImport("cimgui", EntryPoint = "ImGuiIO_AddInputCharacter")]
+        internal static extern void ImGuiIO_AddInputCharacter(nint io, uint c);
+
+        [DllImport("cimgui", EntryPoint = "igGetMouseCursor")]
+        internal static extern ImGuiMouseCursor igGetMouseCursor();
+    }
+
+    /// <summary>Input-event helpers that forward to the cimgui ImGuiIO_* entry points.</summary>
+    internal static unsafe class ImGuiIOEvents
+    {
+        internal static void AddMousePosEvent(ref ImGuiIO io, float x, float y) =>
+            CimguiExports.ImGuiIO_AddMousePosEvent((nint)Unsafe.AsPointer(ref io), x, y);
+        internal static void AddMouseButtonEvent(ref ImGuiIO io, int button, bool down) =>
+            CimguiExports.ImGuiIO_AddMouseButtonEvent((nint)Unsafe.AsPointer(ref io), button, (byte)(down ? 1 : 0));
+        internal static void AddMouseWheelEvent(ref ImGuiIO io, float x, float y) =>
+            CimguiExports.ImGuiIO_AddMouseWheelEvent((nint)Unsafe.AsPointer(ref io), x, y);
+        internal static void AddFocusEvent(ref ImGuiIO io, bool focused) =>
+            CimguiExports.ImGuiIO_AddFocusEvent((nint)Unsafe.AsPointer(ref io), (byte)(focused ? 1 : 0));
+        internal static void AddKeyEvent(ref ImGuiIO io, ImGuiKey key, bool down) =>
+            CimguiExports.ImGuiIO_AddKeyEvent((nint)Unsafe.AsPointer(ref io), key, (byte)(down ? 1 : 0));
+        internal static void AddKeyAnalogEvent(ref ImGuiIO io, ImGuiKey key, bool down, float analog) =>
+            CimguiExports.ImGuiIO_AddKeyAnalogEvent((nint)Unsafe.AsPointer(ref io), key, (byte)(down ? 1 : 0), analog);
+        internal static void AddInputCharacter(ref ImGuiIO io, uint c) =>
+            CimguiExports.ImGuiIO_AddInputCharacter((nint)Unsafe.AsPointer(ref io), c);
+    }
+
+    internal static unsafe class rlImGui
+    {
+        internal static nint ImGuiContext = default!;
 
         private static ImGuiMouseCursor CurrentMouseCursor = ImGuiMouseCursor.COUNT;
         private static Dictionary<ImGuiMouseCursor, MouseCursor> MouseCursorMap = new Dictionary<ImGuiMouseCursor, MouseCursor>();
@@ -44,9 +97,6 @@ namespace rlImGui_cs
         internal static bool rlImGuiIsAltDown() { return Raylib.IsKeyDown(KeyboardKey.RightAlt) || Raylib.IsKeyDown(KeyboardKey.LeftAlt); }
         internal static bool rlImGuiIsSuperDown() { return Raylib.IsKeyDown(KeyboardKey.RightSuper) || Raylib.IsKeyDown(KeyboardKey.LeftSuper); }
 
-        internal delegate void SetupUserFontsCallback(ImGuiIOPtr imGuiIo);
-        internal static SetupUserFontsCallback? SetupUserFonts = null;
-
         internal static void Setup(bool darkTheme = true, bool enableDocking = false)
         {
             windowIsHighDPI = Raylib.IsWindowState(ConfigFlags.WindowHighDpi) || RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
@@ -57,12 +107,13 @@ namespace rlImGui_cs
             else
                 ImGui.StyleColorsLight();
 
+            ref var io = ref GetIO();
             if (enableDocking)
-                ImGui.GetIO().ConfigFlags |= ImGuiConfigFlags.DockingEnable | ImGuiConfigFlags.ViewportsEnable;
+                io.ConfigFlags |= ImGuiConfigFlags.DockingEnable | ImGuiConfigFlags.ViewportsEnable;
 
-            ImGui.GetIO().ConfigWindowsMoveFromTitleBarOnly = true;
-            ImGui.GetIO().ConfigDpiScaleFonts = true;
-            ImGui.GetIO().ConfigDpiScaleViewports = true;
+            io.ConfigWindowsMoveFromTitleBarOnly = true;
+            io.ConfigDpiScaleFonts = true;
+            io.ConfigDpiScaleViewports = true;
 
             EndInitImGui();
         }
@@ -93,16 +144,16 @@ namespace rlImGui_cs
             RaylibKeyMap[KeyboardKey.Minus] = ImGuiKey.Minus;
             RaylibKeyMap[KeyboardKey.Period] = ImGuiKey.Period;
             RaylibKeyMap[KeyboardKey.Slash] = ImGuiKey.Slash;
-            RaylibKeyMap[KeyboardKey.Zero] = ImGuiKey._0;
-            RaylibKeyMap[KeyboardKey.One] = ImGuiKey._1;
-            RaylibKeyMap[KeyboardKey.Two] = ImGuiKey._2;
-            RaylibKeyMap[KeyboardKey.Three] = ImGuiKey._3;
-            RaylibKeyMap[KeyboardKey.Four] = ImGuiKey._4;
-            RaylibKeyMap[KeyboardKey.Five] = ImGuiKey._5;
-            RaylibKeyMap[KeyboardKey.Six] = ImGuiKey._6;
-            RaylibKeyMap[KeyboardKey.Seven] = ImGuiKey._7;
-            RaylibKeyMap[KeyboardKey.Eight] = ImGuiKey._8;
-            RaylibKeyMap[KeyboardKey.Nine] = ImGuiKey._9;
+            RaylibKeyMap[KeyboardKey.Zero] = ImGuiKey.ImGuiKey_0;
+            RaylibKeyMap[KeyboardKey.One] = ImGuiKey.ImGuiKey_1;
+            RaylibKeyMap[KeyboardKey.Two] = ImGuiKey.ImGuiKey_2;
+            RaylibKeyMap[KeyboardKey.Three] = ImGuiKey.ImGuiKey_3;
+            RaylibKeyMap[KeyboardKey.Four] = ImGuiKey.ImGuiKey_4;
+            RaylibKeyMap[KeyboardKey.Five] = ImGuiKey.ImGuiKey_5;
+            RaylibKeyMap[KeyboardKey.Six] = ImGuiKey.ImGuiKey_6;
+            RaylibKeyMap[KeyboardKey.Seven] = ImGuiKey.ImGuiKey_7;
+            RaylibKeyMap[KeyboardKey.Eight] = ImGuiKey.ImGuiKey_8;
+            RaylibKeyMap[KeyboardKey.Nine] = ImGuiKey.ImGuiKey_9;
             RaylibKeyMap[KeyboardKey.Semicolon] = ImGuiKey.Semicolon;
             RaylibKeyMap[KeyboardKey.Equal] = ImGuiKey.Equal;
             RaylibKeyMap[KeyboardKey.A] = ImGuiKey.A;
@@ -210,19 +261,19 @@ namespace rlImGui_cs
         }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        unsafe internal static byte* rlImGuiGetClipText(ImGuiContextPtr userData)
+        unsafe internal static byte* rlImGuiGetClipText(nint userData)
         {
             return Raylib.GetClipboardText();
         }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        unsafe internal static void rlImGuiSetClipText(ImGuiContextPtr userData, byte* text)
+        unsafe internal static void rlImGuiSetClipText(nint userData, byte* text)
         {
             Raylib.SetClipboardText(text);
         }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        unsafe internal static float rlImGuiGetWindowDpiScale(ImGuiViewportPtr viewport)
+        unsafe internal static float rlImGuiGetWindowDpiScale(nint viewport)
         {
             return Raylib.GetWindowScaleDPI().X;
         }
@@ -233,125 +284,84 @@ namespace rlImGui_cs
 
             ImGui.SetCurrentContext(ImGuiContext);
 
-            ImGui.GetIO().Fonts.AddFontDefault();
-#if TODO_FAWESOME
-            var fonts = ImGui.GetIO().Fonts;
+            ref var io = ref GetIO();
+            nint defaultFont = io.Fonts;
+            // 1.93+: load the default font explicitly. AddFontDefault() uses a DPI heuristic
+            // that imgui re-validates against the first frames and errors out on high-DPI.
+            float fbScale = windowIsHighDPI ? Raylib.GetWindowScaleDPI().X : 1.0f;
+            if (13.0f * fbScale >= 15.0f)
+                CimguiExports.ImFontAtlas_AddFontDefaultVector(defaultFont, nint.Zero);
+            else
+                CimguiExports.ImFontAtlas_AddFontDefaultBitmap(defaultFont, nint.Zero);
 
-            // remove this part if you don't want font awesome
-            unsafe
-            {
-                ImFontConfig* icons_config = ImGuiNative.ImFontConfig_ImFontConfig();
-                icons_config->MergeMode = 1;                      // merge the glyph ranges into the default font
-                icons_config->PixelSnapH = 1;                     // don't try to render on partial pixels
-                icons_config->FontDataOwnedByAtlas = 0;           // the font atlas does not own this font data
-
-                icons_config->GlyphMaxAdvanceX = float.MaxValue;
-                icons_config->RasterizerMultiply = 1.0f;
-                icons_config->OversampleH = 2;
-                icons_config->OversampleV = 1;
-
-                ushort[] IconRanges = new ushort[3];
-                IconRanges[0] = IconFonts.FontAwesome6.IconMin;
-                IconRanges[1] = IconFonts.FontAwesome6.IconMax;
-                IconRanges[2] = 0;
-
-                fixed (ushort* range = &IconRanges[0])
-                {
-                    // this unmanaged memory must remain allocated for the entire run of rlImgui
-                    IconFonts.FontAwesome6.IconFontRanges = Marshal.AllocHGlobal(6);
-                    Buffer.MemoryCopy(range, IconFonts.FontAwesome6.IconFontRanges.ToPointer(), 6, 6);
-                    icons_config->GlyphRanges = (ushort*)IconFonts.FontAwesome6.IconFontRanges.ToPointer();
-
-                    byte[] fontDataBuffer = Convert.FromBase64String(IconFonts.FontAwesome6.IconFontData);
-
-                    fixed (byte* buffer = fontDataBuffer)
-                    {
-                        var fontPtr = ImGui.GetIO().Fonts.AddFontFromMemoryTTF(new IntPtr(buffer), fontDataBuffer.Length, 11, icons_config, IconFonts.FontAwesome6.IconFontRanges);
-                    }
-                }
-
-                ImGuiNative.ImFontConfig_destroy(icons_config);
-            }
-#endif
-
-
-            ImGuiIOPtr io = ImGui.GetIO();
-
-            ImGuiPlatformIOPtr platformIO = ImGui.GetPlatformIO();
-
-            if (SetupUserFonts != null)
-                SetupUserFonts(io);
+            ref var platformIO = ref GetPlatformIO();
 
             io.BackendFlags |= ImGuiBackendFlags.HasMouseCursors | ImGuiBackendFlags.HasSetMousePos | ImGuiBackendFlags.HasGamepad |
                               ImGuiBackendFlags.RendererHasTextures;
 
-            io.MousePos.X = 0;
-            io.MousePos.Y = 0;
+            io.MousePos.x = 0;
+            io.MousePos.y = 0;
 
-            unsafe
-            {
-                // copy/paste callbacks
-                platformIO.Platform_SetClipboardTextFn = &rlImGuiSetClipText;
-
-                platformIO.Platform_GetClipboardTextFn = &rlImGuiGetClipText;
-
-                platformIO.Platform_ClipboardUserData = (void*)0;
-
-                // dpi
-                platformIO.Platform_GetWindowDpiScale = &rlImGuiGetWindowDpiScale;
-            }
+            // copy/paste callbacks + dpi scale (function pointers)
+            platformIO.Platform_SetClipboardTextFn = (nint)_setClipTextFn;
+            platformIO.Platform_GetClipboardTextFn = (nint)_getClipTextFn;
+            platformIO.Platform_ClipboardUserData = nint.Zero;
+            platformIO.Platform_GetWindowDpiScale = (nint)_dpiScaleFn;
         }
 
-        private static void SetMouseEvent(ImGuiIOPtr io, MouseButton rayMouse, ImGuiMouseButton imGuiMouse)
+        private static void SetMouseEvent(ref ImGuiIO io, MouseButton rayMouse, ImGuiMouseButton imGuiMouse)
         {
             if (Raylib.IsMouseButtonPressed(rayMouse))
-                io.AddMouseButtonEvent(imGuiMouse, true);
+                ImGuiIOEvents.AddMouseButtonEvent(ref io, (int)imGuiMouse, true);
             else if (Raylib.IsMouseButtonReleased(rayMouse))
-                io.AddMouseButtonEvent(imGuiMouse, false);
+                ImGuiIOEvents.AddMouseButtonEvent(ref io, (int)imGuiMouse, false);
         }
 
         private static void NewFrame(float dt = -1)
         {
-            ImGuiIOPtr io = ImGui.GetIO();
+            ref ImGuiIO io = ref GetIO();
 
             if (Raylib.IsWindowFullscreen())
             {
                 int monitor = Raylib.GetCurrentMonitor();
-                io.DisplaySize = new ImVec2(Raylib.GetMonitorWidth(monitor), Raylib.GetMonitorHeight(monitor));
+                io.DisplaySize = new ImVec2 { x = Raylib.GetMonitorWidth(monitor), y = Raylib.GetMonitorHeight(monitor) };
             }
             else
             {
-                io.DisplaySize = new ImVec2(Raylib.GetScreenWidth(), Raylib.GetScreenHeight());
+                io.DisplaySize = new ImVec2 { x = Raylib.GetScreenWidth(), y = Raylib.GetScreenHeight() };
             }
 
-            io.DisplayFramebufferScale = new ImVec2(1, 1);
+            io.DisplayFramebufferScale = new ImVec2 { x = 1, y = 1 };
 
             if (windowIsHighDPI)
-                    io.DisplayFramebufferScale = Raylib.GetWindowScaleDPI();
+            {
+                var scale = Raylib.GetWindowScaleDPI();
+                io.DisplayFramebufferScale = new ImVec2 { x = scale.X, y = scale.Y };
+            }
 
             io.DeltaTime = dt >= 0 ? dt : Raylib.GetFrameTime();
 
             if (io.WantSetMousePos)
             {
-                Raylib.SetMousePosition((int)io.MousePos.X, (int)io.MousePos.Y);
+                Raylib.SetMousePosition((int)io.MousePos.x, (int)io.MousePos.y);
             }
             else
             {
-                io.AddMousePosEvent(Raylib.GetMouseX(), Raylib.GetMouseY());
+                ImGuiIOEvents.AddMousePosEvent(ref io, Raylib.GetMouseX(), Raylib.GetMouseY());
             }
 
-            SetMouseEvent(io, MouseButton.Left, ImGuiMouseButton.Left);
-            SetMouseEvent(io, MouseButton.Right, ImGuiMouseButton.Right);
-            SetMouseEvent(io, MouseButton.Middle, ImGuiMouseButton.Middle);
-            SetMouseEvent(io, MouseButton.Forward, ImGuiMouseButton.Middle + 1);
-            SetMouseEvent(io, MouseButton.Back, ImGuiMouseButton.Middle + 2);
+            SetMouseEvent(ref io, MouseButton.Left, ImGuiMouseButton.Left);
+            SetMouseEvent(ref io, MouseButton.Right, ImGuiMouseButton.Right);
+            SetMouseEvent(ref io, MouseButton.Middle, ImGuiMouseButton.Middle);
+            SetMouseEvent(ref io, MouseButton.Forward, ImGuiMouseButton.Middle + 1);
+            SetMouseEvent(ref io, MouseButton.Back, ImGuiMouseButton.Middle + 2);
 
             var wheelMove = Raylib.GetMouseWheelMoveV();
-            io.AddMouseWheelEvent(wheelMove.X, wheelMove.Y);
+            ImGuiIOEvents.AddMouseWheelEvent(ref io, wheelMove.X, wheelMove.Y);
 
             if ((io.ConfigFlags & ImGuiConfigFlags.NoMouseCursorChange) == 0)
             {
-                ImGuiMouseCursor imgui_cursor = ImGui.GetMouseCursor();
+                ImGuiMouseCursor imgui_cursor = CimguiExports.igGetMouseCursor();
                 if (imgui_cursor != CurrentMouseCursor || io.MouseDrawCursor)
                 {
                     CurrentMouseCursor = imgui_cursor;
@@ -362,15 +372,10 @@ namespace rlImGui_cs
                     else
                     {
                         Raylib.ShowCursor();
-
-                        if ((io.ConfigFlags & ImGuiConfigFlags.NoMouseCursorChange) == 0)
-                        {
-
-                            if (!MouseCursorMap.ContainsKey(imgui_cursor))
-                                Raylib.SetMouseCursor(MouseCursor.Default);
-                            else
-                                Raylib.SetMouseCursor(MouseCursorMap[imgui_cursor]);
-                        }
+                        if (!MouseCursorMap.ContainsKey(imgui_cursor))
+                            Raylib.SetMouseCursor(MouseCursor.Default);
+                        else
+                            Raylib.SetMouseCursor(MouseCursorMap[imgui_cursor]);
                     }
                 }
             }
@@ -378,107 +383,97 @@ namespace rlImGui_cs
 
         private static void FrameEvents()
         {
-            ImGuiIOPtr io = ImGui.GetIO();
+            ref ImGuiIO io = ref GetIO();
 
             bool focused = Raylib.IsWindowFocused();
             if (focused != LastFrameFocused)
-                io.AddFocusEvent(focused);
+                ImGuiIOEvents.AddFocusEvent(ref io, focused);
             LastFrameFocused = focused;
 
-            // handle the modifyer key events so that shortcuts work
             bool ctrlDown = rlImGuiIsControlDown();
             if (ctrlDown != LastControlPressed)
-                io.AddKeyEvent(ImGuiKey.ModCtrl, ctrlDown);
+                ImGuiIOEvents.AddKeyEvent(ref io, ImGuiKey.ImGuiMod_Ctrl, ctrlDown);
             LastControlPressed = ctrlDown;
 
             bool shiftDown = rlImGuiIsShiftDown();
             if (shiftDown != LastShiftPressed)
-                io.AddKeyEvent(ImGuiKey.ModShift, shiftDown);
+                ImGuiIOEvents.AddKeyEvent(ref io, ImGuiKey.ImGuiMod_Shift, shiftDown);
             LastShiftPressed = shiftDown;
 
             bool altDown = rlImGuiIsAltDown();
             if (altDown != LastAltPressed)
-                io.AddKeyEvent(ImGuiKey.ModAlt, altDown);
+                ImGuiIOEvents.AddKeyEvent(ref io, ImGuiKey.ImGuiMod_Alt, altDown);
             LastAltPressed = altDown;
 
             bool superDown = rlImGuiIsSuperDown();
             if (superDown != LastSuperPressed)
-                io.AddKeyEvent(ImGuiKey.ModSuper, superDown);
+                ImGuiIOEvents.AddKeyEvent(ref io, ImGuiKey.ImGuiMod_Super, superDown);
             LastSuperPressed = superDown;
 
-            // get the pressed keys, they are in event order
             var keyId = Raylib.GetKeyPressed();
             while (keyId != 0)
             {
                 if (RaylibKeyMap.ContainsKey(keyId))
-                    io.AddKeyEvent(RaylibKeyMap[keyId], true);
+                    ImGuiIOEvents.AddKeyEvent(ref io, RaylibKeyMap[keyId], true);
                 keyId = Raylib.GetKeyPressed();
             }
 
-            // look for any keys that were down last frame and see if they were down and are released
             foreach (var keyItr in RaylibKeyMap)
-	        {
+            {
                 if (Raylib.IsKeyReleased(keyItr.Key))
-                    io.AddKeyEvent(keyItr.Value, false);
+                    ImGuiIOEvents.AddKeyEvent(ref io, keyItr.Value, false);
             }
 
-            // add the text input in order
             var pressed = Raylib.GetCharPressed();
             while (pressed != 0)
             {
-                io.AddInputCharacter((uint)pressed);
+                ImGuiIOEvents.AddInputCharacter(ref io, (uint)pressed);
                 pressed = Raylib.GetCharPressed();
             }
 
-            // gamepads
             if ((io.ConfigFlags & ImGuiConfigFlags.NavEnableGamepad) != 0 && Raylib.IsGamepadAvailable(0))
             {
-                HandleGamepadButtonEvent(io, GamepadButton.LeftFaceUp, ImGuiKey.GamepadDpadUp);
-                HandleGamepadButtonEvent(io, GamepadButton.LeftFaceRight, ImGuiKey.GamepadDpadRight);
-                HandleGamepadButtonEvent(io, GamepadButton.LeftFaceDown, ImGuiKey.GamepadDpadDown);
-                HandleGamepadButtonEvent(io, GamepadButton.LeftFaceLeft, ImGuiKey.GamepadDpadLeft);
+                HandleGamepadButtonEvent(ref io, GamepadButton.LeftFaceUp, ImGuiKey.GamepadDpadUp);
+                HandleGamepadButtonEvent(ref io, GamepadButton.LeftFaceRight, ImGuiKey.GamepadDpadRight);
+                HandleGamepadButtonEvent(ref io, GamepadButton.LeftFaceDown, ImGuiKey.GamepadDpadDown);
+                HandleGamepadButtonEvent(ref io, GamepadButton.LeftFaceLeft, ImGuiKey.GamepadDpadLeft);
 
-                HandleGamepadButtonEvent(io, GamepadButton.RightFaceUp, ImGuiKey.GamepadFaceUp);
-                HandleGamepadButtonEvent(io, GamepadButton.RightFaceRight, ImGuiKey.GamepadFaceLeft);
-                HandleGamepadButtonEvent(io, GamepadButton.RightFaceDown, ImGuiKey.GamepadFaceDown);
-                HandleGamepadButtonEvent(io, GamepadButton.RightFaceLeft, ImGuiKey.GamepadFaceRight);
+                HandleGamepadButtonEvent(ref io, GamepadButton.RightFaceUp, ImGuiKey.GamepadFaceUp);
+                HandleGamepadButtonEvent(ref io, GamepadButton.RightFaceRight, ImGuiKey.GamepadDpadRight);
+                HandleGamepadButtonEvent(ref io, GamepadButton.RightFaceDown, ImGuiKey.GamepadFaceDown);
+                HandleGamepadButtonEvent(ref io, GamepadButton.RightFaceLeft, ImGuiKey.GamepadDpadLeft);
 
-                HandleGamepadButtonEvent(io, GamepadButton.LeftTrigger1, ImGuiKey.GamepadL1);
-                HandleGamepadButtonEvent(io, GamepadButton.LeftTrigger2, ImGuiKey.GamepadL2);
-                HandleGamepadButtonEvent(io, GamepadButton.RightTrigger1, ImGuiKey.GamepadR1);
-                HandleGamepadButtonEvent(io, GamepadButton.RightTrigger2, ImGuiKey.GamepadR2);
-                HandleGamepadButtonEvent(io, GamepadButton.LeftThumb, ImGuiKey.GamepadL3);
-                HandleGamepadButtonEvent(io, GamepadButton.RightThumb, ImGuiKey.GamepadR3);
+                HandleGamepadButtonEvent(ref io, GamepadButton.LeftTrigger1, ImGuiKey.GamepadL1);
+                HandleGamepadButtonEvent(ref io, GamepadButton.LeftTrigger2, ImGuiKey.GamepadL2);
+                HandleGamepadButtonEvent(ref io, GamepadButton.RightTrigger1, ImGuiKey.GamepadR1);
+                HandleGamepadButtonEvent(ref io, GamepadButton.RightTrigger2, ImGuiKey.GamepadR2);
+                HandleGamepadButtonEvent(ref io, GamepadButton.LeftThumb, ImGuiKey.GamepadL3);
+                HandleGamepadButtonEvent(ref io, GamepadButton.RightThumb, ImGuiKey.GamepadR3);
 
-                HandleGamepadButtonEvent(io, GamepadButton.MiddleLeft, ImGuiKey.GamepadStart);
-                HandleGamepadButtonEvent(io, GamepadButton.MiddleRight, ImGuiKey.GamepadBack);
+                HandleGamepadButtonEvent(ref io, GamepadButton.MiddleLeft, ImGuiKey.GamepadStart);
+                HandleGamepadButtonEvent(ref io, GamepadButton.MiddleRight, ImGuiKey.GamepadBack);
 
-                // left stick
-                HandleGamepadStickEvent(io, GamepadAxis.LeftX, ImGuiKey.GamepadLStickLeft, ImGuiKey.GamepadLStickRight);
-                HandleGamepadStickEvent(io, GamepadAxis.LeftY, ImGuiKey.GamepadLStickUp, ImGuiKey.GamepadLStickDown);
-
-                // right stick
-                HandleGamepadStickEvent(io, GamepadAxis.RightX, ImGuiKey.GamepadRStickLeft, ImGuiKey.GamepadRStickRight);
-                HandleGamepadStickEvent(io, GamepadAxis.RightY, ImGuiKey.GamepadRStickUp, ImGuiKey.GamepadRStickDown);
+                HandleGamepadStickEvent(ref io, GamepadAxis.LeftX, ImGuiKey.GamepadLStickLeft, ImGuiKey.GamepadLStickRight);
+                HandleGamepadStickEvent(ref io, GamepadAxis.LeftY, ImGuiKey.GamepadLStickUp, ImGuiKey.GamepadLStickDown);
+                HandleGamepadStickEvent(ref io, GamepadAxis.RightX, ImGuiKey.GamepadRStickLeft, ImGuiKey.GamepadRStickRight);
+                HandleGamepadStickEvent(ref io, GamepadAxis.RightY, ImGuiKey.GamepadRStickUp, ImGuiKey.GamepadRStickDown);
             }
         }
 
-        private static void HandleGamepadButtonEvent(ImGuiIOPtr io, GamepadButton button, ImGuiKey key)
+        private static void HandleGamepadButtonEvent(ref ImGuiIO io, GamepadButton button, ImGuiKey key)
         {
             if (Raylib.IsGamepadButtonPressed(0, button))
-                io.AddKeyEvent(key, true);
+                ImGuiIOEvents.AddKeyEvent(ref io, key, true);
             else if (Raylib.IsGamepadButtonReleased(0, button))
-                io.AddKeyEvent(key, false);
+                ImGuiIOEvents.AddKeyEvent(ref io, key, false);
         }
 
-        private static void HandleGamepadStickEvent(ImGuiIOPtr io, GamepadAxis axis, ImGuiKey negKey, ImGuiKey posKey)
+        private static void HandleGamepadStickEvent(ref ImGuiIO io, GamepadAxis axis, ImGuiKey negKey, ImGuiKey posKey)
         {
             const float deadZone = 0.20f;
-
             float axisValue = Raylib.GetGamepadAxisMovement(0, axis);
-
-            io.AddKeyAnalogEvent(negKey, axisValue < -deadZone, axisValue < -deadZone ? -axisValue : 0);
-            io.AddKeyAnalogEvent(posKey, axisValue > deadZone, axisValue > deadZone ? axisValue : 0);
+            ImGuiIOEvents.AddKeyAnalogEvent(ref io, negKey, axisValue < -deadZone, axisValue < -deadZone ? -axisValue : 0);
+            ImGuiIOEvents.AddKeyAnalogEvent(ref io, posKey, axisValue > deadZone, axisValue > deadZone ? axisValue : 0);
         }
 
         internal static void Begin(float dt = -1)
@@ -492,51 +487,42 @@ namespace rlImGui_cs
 
         private static void EnableScissor(float x, float y, float width, float height)
         {
-#if false
-            ImGuiIOPtr io = ImGui.GetIO();
             Rlgl.EnableScissorTest();
+            ref ImGuiIO io = ref GetIO();
 
-            Rlgl.Scissor(   (int)(x),
-                            (int)((io.DisplaySize.Y - (int)(y + height))),
-                            (int)(width),
-                            (int)(height));
-#endif
-
-            Rlgl.EnableScissorTest();
-            ImGuiIOPtr io = ImGui.GetIO();
-
-            Vector2 scale = new Vector2(1.0f, 1.0f);
+            ImVec2 scale = new ImVec2 { x = 1.0f, y = 1.0f };
             if (windowIsHighDPI)
                 scale = io.DisplayFramebufferScale;
 
-            Rlgl.Scissor(   (int)(x * scale.X),
-                            (int)((io.DisplaySize.Y - (int)(y + height)) * scale.Y),
-                            (int)(width * scale.X),
-                            (int)(height * scale.Y));
+            Rlgl.Scissor(
+                (int)(x * scale.x),
+                (int)((io.DisplaySize.y - (int)(y + height)) * scale.y),
+                (int)(width * scale.x),
+                (int)(height * scale.y));
         }
-
 
         private static void TriangleVert(ImDrawVert idx_vert)
         {
-            var color = ImGui.ColorConvert(idx_vert.col);
+            float r = ((idx_vert.col >> 0) & 0xFF) / 255.0f;
+            float g = ((idx_vert.col >> 8) & 0xFF) / 255.0f;
+            float b = ((idx_vert.col >> 16) & 0xFF) / 255.0f;
+            float a = ((idx_vert.col >> 24) & 0xFF) / 255.0f;
 
-            Rlgl.Color4f(color.X, color.Y, color.Z, color.W);
-            Rlgl.TexCoord2f(idx_vert.uv.X, idx_vert.uv.Y);
-            Rlgl.Vertex2f(idx_vert.pos.X, idx_vert.pos.Y);
+            Rlgl.Color4f(r, g, b, a);
+            Rlgl.TexCoord2f(idx_vert.uv.x, idx_vert.uv.y);
+            Rlgl.Vertex2f(idx_vert.pos.x, idx_vert.pos.y);
         }
 
-        private static void RenderTriangles(uint count, uint indexStart, ref ImVector<ImDrawIdx> indexBuffer,ref ImVector<ImDrawVert> vertBuffer, ref ImTextureRef textureRef)
+        private unsafe static void RenderTriangles(uint count, uint indexStart, ImVector indexBuffer, ImVector vertBuffer, uint textureId)
         {
             if (count < 3)
                 return;
 
-            //? Shouldn't this be rendering using triangleindexlist
-
-            uint textureId = (uint)textureRef.GetID().underlying;
-
             Rlgl.Begin(RlglEnum.Triangles);
             Rlgl.SetTexture(textureId);
 
+            var indexBufferPtr = (ushort*)indexBuffer.Data;
+            var vertBufferPtr = (ImDrawVert*)vertBuffer.Data;
             for (int i = 0; i <= (count - 3); i += 3)
             {
                 if (Rlgl.CheckRenderBatchLimit(3))
@@ -545,13 +531,13 @@ namespace rlImGui_cs
                     Rlgl.SetTexture(textureId);
                 }
 
-                ushort indexA = indexBuffer[(int)indexStart + i].underlying;
-                ushort indexB = indexBuffer[(int)indexStart + i + 1].underlying;
-                ushort indexC = indexBuffer[(int)indexStart + i + 2].underlying;
+                ushort indexA = indexBufferPtr[(int)indexStart + i];
+                ushort indexB = indexBufferPtr[(int)indexStart + i + 1];
+                ushort indexC = indexBufferPtr[(int)indexStart + i + 2];
 
-                ImDrawVert vertexA = vertBuffer[indexA];
-                ImDrawVert vertexB = vertBuffer[indexB];
-                ImDrawVert vertexC = vertBuffer[indexC];
+                ImDrawVert vertexA = vertBufferPtr[indexA];
+                ImDrawVert vertexB = vertBufferPtr[indexB];
+                ImDrawVert vertexC = vertBufferPtr[indexC];
 
                 TriangleVert(vertexA);
                 TriangleVert(vertexB);
@@ -560,31 +546,18 @@ namespace rlImGui_cs
             Rlgl.End();
         }
 
-        private static unsafe void UpdateTextureData(ImTextureDataPtr tex)
+        private static unsafe void UpdateTextureData(ImTextureData* tex)
         {
-            if (tex.Status == ImTextureStatus.WantCreate)
+            if (tex->Status == ImTextureStatus.WantCreate)
             {
-                // Create texture based on tex->Width, tex->Height.
-                // - Most backends only support tex->Format == ImTextureFormat_RGBA32.
-                // - Backends for particularly memory constrainted platforms may support tex->Format == ImTextureFormat_Alpha8.
-
-                // Upload all texture pixels
-                // - Read from our CPU-side copy of the texture and copy to your graphics API.
-                // - Use tex->Width, tex->Height, tex->GetPixels(), tex->GetPixelsAt(), tex->GetPitch() as needed.
-
-                // Store your data, and acknowledge creation.
-
-                if (tex.Format != ImTextureFormat.RGBA32)
+                if (tex->Format != ImTextureFormat.RGBA32)
                     throw new NotSupportedException("Only RGBA32 texture format is supported in this backend");
-
-                if (tex.GetPitch() != tex.Width * 4)
-                    throw new NotSupportedException("Only tightly packed textures are supported in this backend");
 
                 Image image = new Image
                 {
-                    Data = tex.GetPixels(),
-                    Width = tex.Width,
-                    Height = tex.Height,
+                    Data = (void*)tex->Pixels,
+                    Width = tex->Width,
+                    Height = tex->Height,
                     Mipmaps = 1,
                     Format = PixelFormat.UncompressedR8G8B8A8,
                 };
@@ -592,93 +565,91 @@ namespace rlImGui_cs
                 var texture2D = Raylib.LoadTextureFromImage(image);
                 imGuiTextureMap.Add(texture2D.Id, texture2D);
 
-                tex.SetTexID(new ImTextureID(texture2D.Id));
-                tex.SetStatus(ImTextureStatus.OK);
+                tex->TexID = texture2D.Id;
+                tex->Status = ImTextureStatus.OK;
             }
-            if (tex.Status == ImTextureStatus.WantUpdates)
+            if (tex->Status == ImTextureStatus.WantUpdates)
             {
-                // Upload a rectangle of pixels to the existing texture
-                // - We only ever write to textures regions which have never been used before!
-                // - Use tex->TexID or tex->BackendUserData to retrieve your stored data.
-                // - Use tex->UpdateRect.x/y, tex->UpdateRect.w/h to obtain the block position and size.
-                //   - Use tex->Updates[] to obtain individual sub-regions within tex->UpdateRect. Not recommended.
-                // - Read from our CPU-side copy of the texture and copy to your graphics API.
-                // - Use tex->Width, tex->Height, tex->GetPixels(), tex->GetPixelsAt(), tex->GetPitch() as needed.
-                if (tex.Format != ImTextureFormat.RGBA32)
+                if (tex->Format != ImTextureFormat.RGBA32)
                     throw new NotSupportedException("Only RGBA32 texture format is supported in this backend");
 
-                if (tex.GetPitch() != tex.Width * 4)
-                    throw new NotSupportedException("Only tightly packed textures are supported in this backend");
-
-                var updateTexture = imGuiTextureMap[(uint)tex.TexID.underlying];
-                Image image = new Image // Just update the entire texture for simplicity
+                var updateTexture = imGuiTextureMap[(uint)tex->TexID];
+                Image image = new Image
                 {
-                    Data = tex.GetPixels(),
-                    Width = tex.Width,
-                    Height = tex.Height,
+                    Data = (void*)tex->Pixels,
+                    Width = tex->Width,
+                    Height = tex->Height,
                     Mipmaps = 1,
                     Format = PixelFormat.UncompressedR8G8B8A8,
                 };
                 Raylib.UpdateTexture(updateTexture, image.Data);
-                // Acknowledge update
-                tex.SetStatus(ImTextureStatus.OK);
+                tex->Status = ImTextureStatus.OK;
             }
-            if (tex.Status == ImTextureStatus.WantDestroy && tex.UnusedFrames > 0)
+            if (tex->Status == ImTextureStatus.WantDestroy && tex->UnusedFrames > 0)
             {
-                // If you use staged rendering and have in-flight renders, changed tex->UnusedFrames > 0 check to higher count as needed e.g. > 2
-
-                // Destroy texture
-                // - Use tex->TexID or tex->BackendUserData to retrieve your stored data.
-                // - Destroy texture in your graphics API.
-
-                // Acknowledge destruction
-                tex.SetTexID(ImGui.ImTextureID_Invalid);
-                tex.SetStatus(ImTextureStatus.Destroyed);
+                tex->TexID = 0;
+                tex->Status = ImTextureStatus.Destroyed;
             }
         }
-        private static void RenderData()
+
+        private unsafe static void RenderData()
         {
             Rlgl.DrawRenderBatchActive();
             Rlgl.DisableBackfaceCulling();
 
-            // We also need to process textures here now i think?
-
-            var data = ImGui.GetDrawData();
-            if (data.HasTextures)
+            nint data = ImGui.GetDrawData();
+            ImDrawData* dataPtr = (ImDrawData*)data;
+            if (data != 0)
             {
-                var textures = data.Textures;
-                for (int t = 0; t < textures.Size; t++)
+                ImVector* texturesPtr = (ImVector*)dataPtr->Textures;
+                for (int t = 0; t < texturesPtr->Size; t++)
                 {
-                    var texture = textures[t];
-                    if (texture.Status != ImTextureStatus.OK)
+                    nint texturePtr = Marshal.ReadIntPtr(texturesPtr->Data, t * sizeof(nint));
+                    var texture = (ImTextureData*)texturePtr;
+                    if (texture->Status != ImTextureStatus.OK)
                     {
                         UpdateTextureData(texture);
                     }
                 }
             }
 
-            for (int l = 0; l < data.CmdListsCount; l++)
+            for (int l = 0; l < dataPtr->CmdLists.Size; l++)
             {
-                ImDrawListPtr commandList = data.CmdLists[l];
-                for (int cmdIndex = 0; cmdIndex < commandList.CmdBuffer.Size; cmdIndex++)
+                nint cmdListPtr = Marshal.ReadIntPtr(dataPtr->CmdLists.Data, l * sizeof(nint));
+                ImDrawList* commandList = (ImDrawList*)cmdListPtr;
+                for (int cmdIndex = 0; cmdIndex < commandList->CmdBuffer.Size; cmdIndex++)
                 {
-                    var cmd = commandList.CmdBuffer[cmdIndex];
+                    var cmd = (ImDrawCmd*)(commandList->CmdBuffer.Data + cmdIndex * sizeof(ImDrawCmd));
 
-                    EnableScissor(cmd.ClipRect.X - data.DisplayPos.X, cmd.ClipRect.Y - data.DisplayPos.Y, cmd.ClipRect.Z - (cmd.ClipRect.X - data.DisplayPos.X), cmd.ClipRect.W - (cmd.ClipRect.Y - data.DisplayPos.Y));
-                    if (cmd.HasUserCallback())
-                    {
-                        cmd.CallUserCallback(ref cmd);
-                        continue;
-                    }
+                    EnableScissor(cmd->ClipRect.x - dataPtr->DisplayPos.x,
+                                  cmd->ClipRect.y - dataPtr->DisplayPos.y,
+                                  cmd->ClipRect.z - (cmd->ClipRect.x - dataPtr->DisplayPos.x),
+                                  cmd->ClipRect.w - (cmd->ClipRect.y - dataPtr->DisplayPos.y));
 
-                    RenderTriangles(cmd.ElemCount, cmd.IdxOffset, ref commandList.IdxBuffer, ref commandList.VtxBuffer, ref cmd.TexRef);
-
+                    var textureId = (uint)cmd->TexRef.GetTexID();
+                    RenderTriangles(cmd->ElemCount, cmd->IdxOffset, commandList->IdxBuffer, commandList->VtxBuffer, textureId);
                     Rlgl.DrawRenderBatchActive();
                 }
             }
             Rlgl.SetTexture(0);
             Rlgl.DisableScissorTest();
             Rlgl.EnableBackfaceCulling();
+        }
+
+        // ── Helper methods for the wrapper ──
+
+        private static delegate* unmanaged[Cdecl]<nint, byte*, void> _setClipTextFn = &rlImGuiSetClipText;
+        private static delegate* unmanaged[Cdecl]<nint, byte*> _getClipTextFn = &rlImGuiGetClipText;
+        private static delegate* unmanaged[Cdecl]<nint, float> _dpiScaleFn = &rlImGuiGetWindowDpiScale;
+
+        private static unsafe ref ImGuiIO GetIO()
+        {
+            return ref Unsafe.AsRef<ImGuiIO>((void*)ImGui.GetIO());
+        }
+
+        private static unsafe ref ImGuiPlatformIO GetPlatformIO()
+        {
+            return ref Unsafe.AsRef<ImGuiPlatformIO>((void*)ImGui.GetPlatformIO());
         }
 
         internal static void End()
@@ -690,109 +661,51 @@ namespace rlImGui_cs
 
         internal static void Shutdown()
         {
-            ImGui.DestroyContext();
-
-#if TODO_FAWESOME
-            // remove this if you don't want font awesome support
-            {
-                if (IconFonts.FontAwesome6.IconFontRanges != IntPtr.Zero)
-                    Marshal.FreeHGlobal(IconFonts.FontAwesome6.IconFontRanges);
-
-                IconFonts.FontAwesome6.IconFontRanges = IntPtr.Zero;
-            }
-#endif
+            ImGui.DestroyContext(ImGuiContext);
         }
 
-        internal static void Image(Texture2D image)
-        {
-            ImGui.Image(new ImTextureRef(new ImTextureID(image.Id)), new ImVec2(image.Width, image.Height));
-        }
+        // ── Texture drawing helpers (legacy surface used by RetroEditor widgets) ──
 
-        internal static void ImageSize(Texture2D image, int width, int height)
-        {
-            ImGui.Image(new ImTextureRef(new ImTextureID(image.Id)), new ImVec2(width, height));
-        }
+        internal static void Image(Texture2D image) =>
+            ImGui.Image(new ImTextureRef { TexID = (ulong)image.Id }, new ImVec2 { x = image.Width, y = image.Height });
 
-        internal static void ImageSize(Texture2D image, ImVec2 size)
-        {
-            ImGui.Image(new ImTextureRef(new ImTextureID(image.Id)), size);
-        }
+        internal static void ImageSize(Texture2D image, int width, int height) =>
+            ImGui.Image(new ImTextureRef { TexID = (ulong)image.Id }, new ImVec2 { x = width, y = height });
+
+        internal static void ImageSize(Texture2D image, ImVec2 size) =>
+            ImGui.Image(new ImTextureRef { TexID = (ulong)image.Id }, size);
 
         internal static void ImageRect(Texture2D image, int destWidth, int destHeight, Rectangle sourceRect)
         {
-            Vector2 uv0 = new Vector2();
-            Vector2 uv1 = new Vector2();
+            ImVec2 uv0 = new ImVec2();
+            ImVec2 uv1 = new ImVec2();
 
             if (sourceRect.Width < 0)
             {
-                uv0.X = -((float)sourceRect.X / image.Width);
-                uv1.X = (uv0.X - (float)(Math.Abs(sourceRect.Width) / image.Width));
+                uv0.x = -((float)sourceRect.X / image.Width);
+                uv1.x = (uv0.x - (float)(Math.Abs(sourceRect.Width) / image.Width));
             }
             else
             {
-                uv0.X = (float)sourceRect.X / image.Width;
-                uv1.X = uv0.X + (float)(sourceRect.Width / image.Width);
+                uv0.x = (float)sourceRect.X / image.Width;
+                uv1.x = uv0.x + (float)(sourceRect.Width / image.Width);
             }
 
             if (sourceRect.Height < 0)
             {
-                uv0.Y = -((float)sourceRect.Y / image.Height);
-                uv1.Y = (uv0.Y - (float)(Math.Abs(sourceRect.Height) / image.Height));
+                uv0.y = -((float)sourceRect.Y / image.Height);
+                uv1.y = (uv0.y - (float)(Math.Abs(sourceRect.Height) / image.Height));
             }
             else
             {
-                uv0.Y = (float)sourceRect.Y / image.Height;
-                uv1.Y = uv0.Y + (float)(sourceRect.Height / image.Height);
+                uv0.y = (float)sourceRect.Y / image.Height;
+                uv1.y = uv0.y + (float)(sourceRect.Height / image.Height);
             }
 
-            ImGui.Image(new ImTextureRef(new ImTextureID(image.Id)), new Vector2(destWidth, destHeight), uv0, uv1);
+            ImGui.Image(new ImTextureRef { TexID = (ulong)image.Id }, new ImVec2 { x = destWidth, y = destHeight }, uv0, uv1);
         }
 
-        internal static void ImageRenderTexture(RenderTexture2D image)
-        {
+        internal static void ImageRenderTexture(RenderTexture2D image) =>
             ImageRect(image.Texture, image.Texture.Width, image.Texture.Height, new Rectangle(0, 0, image.Texture.Width, -image.Texture.Height));
-        }
-
-        internal static void ImageRenderTextureFit(RenderTexture2D image, bool center = true)
-        {
-#if TODO
-            Vector2 area = ImGui.GetContentRegionAvail();
-
-            float scale = area.X / image.Texture.Width;
-
-            float y = image.Texture.Height * scale;
-            if (y > area.Y)
-            {
-                scale = area.Y / image.Texture.Height;
-            }
-
-            int sizeX = (int)(image.Texture.Width * scale);
-            int sizeY = (int)(image.Texture.Height * scale);
-
-            if (center)
-            {
-                ImGui.SetCursorPosX(0);
-                ImGui.SetCursorPosX(area.X / 2 - sizeX / 2);
-                ImGui.SetCursorPosY(ImGui.GetCursorPosY() + (area.Y / 2 - sizeY / 2));
-            }
-
-            ImageRect(image.Texture, sizeX, sizeY, new Rectangle(0,0, (image.Texture.Width), -(image.Texture.Height) ));
-#endif
-        }
-
-        internal static bool ImageButton(System.String name, Texture2D image)
-        {
-            return ImageButtonSize(name, image, new Vector2(image.Width, image.Height));
-        }
-
-        internal static bool ImageButtonSize(System.String name, Texture2D image, Vector2 size)
-        {
-#if TODO
-            return ImGui.ImageButton(name, new IntPtr(image.Id), size);
-#else
-            return false;
-#endif
-        }
-
     }
 }

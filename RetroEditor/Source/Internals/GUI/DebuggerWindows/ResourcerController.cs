@@ -1,3 +1,4 @@
+using MyMGui;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -422,7 +423,7 @@ internal class ResourcerController : IResourcerViewCallbacks
         }
     }
 
-    public void OnKeyPressed(MemoryRegionKey regionKey, MyMGui.ImGuiKey key, ulong? cursorPosition, HashSet<ulong> selectedRows)
+    public void OnKeyPressed(MemoryRegionKey regionKey, ImGuiKey key, ulong? cursorPosition, HashSet<ulong> selectedRows)
     {
         var parser = romDataParsers[regionKey];
         var ranges = parser.GetRanges();
@@ -461,17 +462,17 @@ internal class ResourcerController : IResourcerViewCallbacks
             
             switch (key)
             {
-                case MyMGui.ImGuiKey.S:
+                case ImGuiKey.S:
                     parser.AddStringRange(minAddress, maxAddress, regionInfo?.HasPhysicalData ?? true);
                     clearSelection = true;
                     break;
                     
-                case MyMGui.ImGuiKey.U:
+                case ImGuiKey.U:
                     parser.AddUnknownRange(minAddress, maxAddress, regionInfo?.HasPhysicalData ?? true);
                     clearSelection = true;
                     break;
                     
-                case MyMGui.ImGuiKey.Semicolon:
+                case ImGuiKey.Semicolon:
                     if (cursorPosition != null)
                     {
                         parser.AddCommentRange(
@@ -487,7 +488,7 @@ internal class ResourcerController : IResourcerViewCallbacks
             {
                 switch (key)
                 {
-                    case MyMGui.ImGuiKey.C:
+                    case ImGuiKey.C:
                         var cpuState = cpuStateManager.FetchStateFromUI();
                         disassembler.State = cpuState;
                         parser.AddCodeRange((DisassemblerBase)disassembler, minAddress, maxAddress, memoryMapper);
@@ -495,7 +496,7 @@ internal class ResourcerController : IResourcerViewCallbacks
                         clearSelection = true;
                         break;
                         
-                    case MyMGui.ImGuiKey.A when !automated:
+                    case ImGuiKey.A when !automated:
                         cpuState = cpuStateManager.FetchStateFromUI();
                         autoDisassembler.State = cpuState;
                         var autoPC = memoryMapper.MapRomToCpu(minAddress);
@@ -507,19 +508,19 @@ internal class ResourcerController : IResourcerViewCallbacks
                         automated = true;
                         break;
                         
-                    case MyMGui.ImGuiKey._1 when !automated:
+                    case ImGuiKey._1 when !automated:
                         parser.AddDataRange(minAddress, minAddress + 1, 1);
                         break;
                         
-                    case MyMGui.ImGuiKey._2 when !automated:
+                    case ImGuiKey._2 when !automated:
                         parser.AddDataRange(minAddress, minAddress + 1, 2);
                         break;
                         
-                    case MyMGui.ImGuiKey._3 when !automated:
+                    case ImGuiKey._3 when !automated:
                         parser.AddDataRange(minAddress, minAddress + 2, 3);
                         break;
                         
-                    case MyMGui.ImGuiKey._4 when !automated:
+                    case ImGuiKey._4 when !automated:
                         parser.AddDataRange(minAddress, minAddress + 3, 4);
                         break;
                 }

@@ -8,7 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="SavourySnaX.cimgui.native" Version="1.92.4.4" />
+    <PackageReference Include="SavourySnaX.ImGuiNet" Version="1.93.1" />
   </ItemGroup>
 
 </Project>
