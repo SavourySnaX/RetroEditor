@@ -3,6 +3,7 @@
 // the wrapper's public facade (or the wrapper's public structs) with type conversions.
 // Enum members come from MyMGui_Enums.cs (values synced to 1.93.1 from the wrapper).
 
+using System.Runtime.InteropServices;
 using System.Text;
 using W = NewImGuiWrapper;
 
@@ -155,9 +156,64 @@ public static unsafe partial class ImGui
 
     public static bool Combo(ReadOnlySpan<char> label, ref int currentItem, string[] items, int popupMaxHeightInItems = -1)
     {
-        var sb = new StringBuilder();
-        foreach (var item in items) { sb.Append(item); sb.Append('\0'); }
-        return W.ImGui.Combo(label, sb.ToString(), ref currentItem, popupMaxHeightInItems);
+        // Note: imgui's legacy zero-separated string Combo (igCombo_Str) counts items by
+        // scanning for '\0' terminators, so empty items (e.g. the leading "no plugin"
+        // placeholder in the new-project dialog) silently truncate the whole list.
+        // Marshal to a const char*[] instead (igCombo_Str_arr), as the pre-package
+        // hand-written MyMGui did.
+        int count = items.Length;
+        if (count == 0)
+            return W.ImGui.Combo(label, ref currentItem, (nint)0, 0, popupMaxHeightInItems);
+
+        int totalBytes = 1;
+        var lengths = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            lengths[i] = Encoding.UTF8.GetByteCount(items[i] ?? string.Empty);
+            totalBytes += lengths[i] + 1; // +1 for the null terminator
+        }
+
+        if (totalBytes <= 4096 && count <= 512)
+        {
+            byte* itemData = stackalloc byte[totalBytes];
+            byte** itemPtrs = stackalloc byte*[count];
+            FillComboItems(items, lengths, itemData, itemPtrs);
+            return W.ImGui.Combo(label, ref currentItem, (nint)itemPtrs, count, popupMaxHeightInItems);
+        }
+        else
+        {
+            nint itemData = Marshal.AllocHGlobal(totalBytes);
+            nint itemPtrsMem = Marshal.AllocHGlobal(count * sizeof(nint));
+            try
+            {
+                FillComboItems(items, lengths, (byte*)itemData, (byte**)itemPtrsMem);
+                return W.ImGui.Combo(label, ref currentItem, itemPtrsMem, count, popupMaxHeightInItems);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(itemData);
+                Marshal.FreeHGlobal(itemPtrsMem);
+            }
+        }
+    }
+
+    private static unsafe void FillComboItems(string[] items, int[] lengths, byte* itemData, byte** itemPtrs)
+    {
+        byte* current = itemData;
+        for (int i = 0; i < items.Length; i++)
+        {
+            itemPtrs[i] = current;
+            int len = lengths[i];
+            if (len > 0)
+            {
+                fixed (char* src = items[i])
+                {
+                    Encoding.UTF8.GetBytes(src, items[i].Length, current, len);
+                }
+            }
+            current[len] = 0;
+            current += len + 1;
+        }
     }
 
     public static bool InputScalar<T>(ReadOnlySpan<char> label, ImGuiDataType dataType, ref T data, ReadOnlySpan<char> format = default, ImGuiInputTextFlags flags = ImGuiInputTextFlags.None) where T : unmanaged
